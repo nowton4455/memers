@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import dynamic from "next/dynamic";
 import { Coins, Droplets, TrendingUp, Menu, ChevronDown } from "lucide-react";
+import { BASE_FEE_SOL } from "@/lib/fees";
 const WalletMultiButton = dynamic(
   () =>
     import("@solana/wallet-adapter-react-ui").then((m) => m.WalletMultiButton),
@@ -16,7 +17,7 @@ export default function Navbar() {
   return (
     <>
       <div className="promo-bar">
-        ⚠️ LAST CHANCE: 0.1 SOL CREATE COIN FEE (BACK TO 0.2 SOL IN 24H)
+        CREATE YOUR SOLANA COIN — {BASE_FEE_SOL} SOL LAUNCH FEE
       </div>
       <nav className="launch-nav" aria-label="Main navigation">
         <div className="nav-inner">

@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import ImageUpload from "@/components/ImageUpload";
 import { createToken, TokenConfig } from "@/lib/token";
-import { PLATFORM_RECEIVING_WALLET, platformFeeSol } from "@/lib/fees";
+import { AUTHORITY_FEE_SOL, BASE_FEE_SOL, MAX_PLATFORM_FEE_SOL, PLATFORM_RECEIVING_WALLET, platformFeeSol } from "@/lib/fees";
 import { assertNoPending, PendingTransaction } from "@/lib/transaction";
 import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 
@@ -434,10 +434,10 @@ export default function Home() {
           )}
 
           <div className="fee-summary" aria-live="polite">
-            <div><span>Launch fee</span><strong>0.2 SOL</strong></div>
-            {form.revokeFreezeAuthority && <div><span>Revoke Freeze</span><strong>0.1 SOL</strong></div>}
-            {form.revokeMintAuthority && <div><span>Revoke Mint</span><strong>0.1 SOL</strong></div>}
-            {form.revokeUpdateAuthority && <div><span>Revoke Update</span><strong>0.1 SOL</strong></div>}
+            <div><span>Launch fee</span><strong>{BASE_FEE_SOL} SOL</strong></div>
+            {form.revokeFreezeAuthority && <div><span>Revoke Freeze</span><strong>{AUTHORITY_FEE_SOL} SOL</strong></div>}
+            {form.revokeMintAuthority && <div><span>Revoke Mint</span><strong>{AUTHORITY_FEE_SOL} SOL</strong></div>}
+            {form.revokeUpdateAuthority && <div><span>Revoke Update</span><strong>{AUTHORITY_FEE_SOL} SOL</strong></div>}
             <div className="fee-total"><span>Platform total</span><strong>{platformFeeSol(form)} SOL</strong></div>
             <p>Solana network fees and account rent are additional. The platform fee and token creation are approved together in your wallet.</p>
             <details><summary>Receiving wallet</summary><code>{PLATFORM_RECEIVING_WALLET}</code></details>
@@ -510,7 +510,7 @@ export default function Home() {
               ],
               [
                 "Are there any fees?",
-                "The launch fee is 0.2 SOL, plus 0.1 SOL each for Revoke Mint, Revoke Freeze and Revoke Update. Network fees and account rent are additional. Your wallet approves the platform fee and token creation together.",
+                `The launch fee is ${BASE_FEE_SOL} SOL, plus ${AUTHORITY_FEE_SOL} SOL each for Revoke Mint, Revoke Freeze and Revoke Update. Network fees and account rent are additional. Your wallet approves the platform fee and token creation together.`,
               ],
               [
                 "How does liquidity management work on our platform?",
@@ -530,7 +530,7 @@ export default function Home() {
               ],
               [
                 "How much does it cost to create a Solana token?",
-                "The platform fee ranges from 0.2 SOL to 0.5 SOL depending on the three optional authority revocations. Network fees and account rent are additional.",
+                `The platform fee ranges from ${BASE_FEE_SOL} SOL to ${MAX_PLATFORM_FEE_SOL} SOL depending on the three optional authority revocations. Network fees and account rent are additional.`,
               ],
               [
                 "What's the difference between SPL tokens and other token standards?",
@@ -607,7 +607,7 @@ function AuthorityCard({
     >
       <div>
         <strong>{title}</strong>
-        <span className="authority-price">+0.1 SOL</span>
+        <span className="authority-price">+{AUTHORITY_FEE_SOL} SOL</span>
         <p>{description}</p>
         <span className="authority-select">
           {checked ? "Selected" : "Select"}
