@@ -60,7 +60,9 @@ test("token launch builds exact mint supply, signs both keys, and only succeeds 
       const mintTo = transaction.instructions.find(i=>i.data[0]===7 && i.data.length===9);
       assert.equal(mintTo?.data.readBigUInt64LE(1),1000000000000000000n);
       assert.ok(transaction.instructions.some(i=>i.data[0]===6));
-      transaction.partialSign(payer); assert.equal(transaction.verifySignatures(),true);
+      // Phantom signing order: wallet signs first, mint keypair signs after.
+      assert.ok(transaction.signatures.every(s=>!s.signature),"no signature may be attached when the wallet is asked to sign");
+      transaction.partialSign(payer);
       checked = true; return transaction;
     },"https://test.invalid");
     assert.equal(checked,true); assert.ok(result.mint); assert.ok(result.signature); assert.equal(readPending(),null);
@@ -93,9 +95,10 @@ test("all fee combinations pay the approved wallet inside the signed mint transa
           const expectedIx=createUpdateAuthorityInstruction({programId:TOKEN_2022_PROGRAM_ID,metadata:mintIx.keys[0].pubkey,oldAuthority:payer.publicKey,newAuthority:null});
           assert.ok(transaction.instructions.some(i=>i.programId.equals(expectedIx.programId)&&i.data.equals(expectedIx.data)));
         }
+        // Phantom signing order: wallet signs first, mint keypair signs after.
+        assert.ok(transaction.signatures.every(s=>!s.signature),"no signature may be attached when the wallet is asked to sign");
         transaction.partialSign(payer);
-        assert.equal(transaction.verifySignatures(),true);
-        assert.ok(transaction.serialize().length<=1232,"mint and payment must fit a single transaction");
+        assert.ok(transaction.serialize({requireAllSignatures:false}).length<=1232,"mint and payment must fit a single transaction");
         return transaction;
       },"https://test.invalid");
       assert.equal(sends,1,"no separate payment transaction");
@@ -112,4 +115,29 @@ test("mint simulation failure prevents fee signing and submission", async()=>{
     await assert.rejects(createToken(mock({getMinimumBalanceForRentExemption:async()=>1000000,simulateTransaction:async()=>({value:{err:"InsufficientFunds"}}),sendRawTransaction:async()=>{sent=true;}}),payer.publicKey,{name:"Fee Test",symbol:"FEE",decimals:9,supply:1000,description:"",image:"https://example.org/logo.png",enableTax:false,taxBasisPoints:0,maxTaxAmount:0,revokeMintAuthority:true,revokeFreezeAuthority:true,revokeUpdateAuthority:true},async t=>{signed=true;return t;},"https://test.invalid"),/simulation failed/);
     assert.equal(signed,false);assert.equal(sent,false);
   } finally {globalThis.fetch=originalFetch;}
+});
+
+test("wallet signs before extra signers and final transaction is fully signed", async () => {
+  const mint = Keypair.generate();
+  const transaction = new Transaction().add(
+    SystemProgram.createAccount({ fromPubkey: payer.publicKey, newAccountPubkey: mint.publicKey, lamports: 1000000, space: 82, programId: SystemProgram.programId }),
+  );
+  let walletSawMintUnsigned = false;
+  const result = await submitTransaction(
+    mock({ sendRawTransaction: async (raw: Buffer) => {
+      const sent = Transaction.from(raw);
+      assert.equal(sent.verifySignatures(), true, "broadcast transaction must carry wallet + mint signatures");
+      return "signature";
+    } }),
+    payer.publicKey, transaction,
+    async t => {
+      walletSawMintUnsigned = !t.signatures.some(s => s.publicKey.equals(mint.publicKey) && s.signature);
+      t.partialSign(payer);
+      return t;
+    },
+    "Create token", [mint],
+  );
+  assert.equal(walletSawMintUnsigned, true, "Phantom must be asked to sign before the mint keypair signs");
+  assert.ok(result.length > 70);
+  assert.equal(readPending(), null);
 });

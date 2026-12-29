@@ -46,14 +46,19 @@ export async function submitTransaction(
   assertNoPending(connection, payer);
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
   tx.feePayer = payer; tx.recentBlockhash = blockhash;
-  if (signers.length) tx.partialSign(...signers);
-  // Simulate a copy so RPC blockhash replacement cannot invalidate mint signatures.
+  // Simulate an unsigned copy so RPC blockhash replacement cannot invalidate signatures.
   const simulation = await connection.simulateTransaction(new VersionedTransaction(tx.compileMessage()), {
     sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed",
   });
   if (simulation.value.err) throw new Error("Transaction simulation failed. Check your balance, token authorities and pool settings. No transaction was sent.");
+  // Phantom guidance: the wallet signs first; extra signers (e.g. the mint
+  // keypair) partialSign the returned transaction afterwards. Pre-signing
+  // before the wallet can trigger Phantom's "could be malicious" warning
+  // because it cannot simulate a transaction that already carries signatures.
   const signed = await signTransaction(tx);
   if (!signed.signature) throw new Error("The wallet did not sign the transaction.");
+  if (signers.length) signed.partialSign(...signers);
+  if (!signed.verifySignatures()) throw new Error("Transaction signatures are incomplete. No transaction was sent.");
   const signature = bs58.encode(signed.signature);
   const pending: PendingTransaction = { signature, blockhash, lastValidBlockHeight, wallet: payer.toBase58(), endpoint: connection.rpcEndpoint, label, details };
   savePending(pending);
