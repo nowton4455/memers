@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import dynamic from "next/dynamic";
-import { Coins, Droplets, TrendingUp, Menu, ChevronDown } from "lucide-react";
+import { Coins, Droplets, TrendingUp, Menu, ChevronDown, LayoutGrid } from "lucide-react";
 import { BASE_FEE_SOL } from "@/lib/fees";
 const WalletMultiButton = dynamic(
   () =>
@@ -41,6 +41,14 @@ export default function Navbar() {
             >
               <Coins size={16} />
               Create Coin
+            </Link>
+            <Link
+              onClick={() => setOpen(false)}
+              href="/board"
+              className={"nav-badged " + (path === "/board" ? "active" : "")}
+            >
+              <LayoutGrid size={16} />
+              Board <b>NEW</b>
             </Link>
             <Link
               onClick={() => setOpen(false)}
