@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 
-// Real market data only: DexScreener (pairs/stats/socials) and
-// GeckoTerminal (token info: creator, launchpad graduation, live trades).
+// Real market data only: DexScreener (all pairs/stats/socials — Pump.fun,
+// PumpSwap, Raydium and every other venue) and GeckoTerminal (token info:
+// creator, launchpad graduation/migrated pool, live trades). Neither source
+// returns creator-fee earnings, so creator.fees is always an honest null.
 // Nothing here is estimated or fabricated; missing fields stay null and the
 // page labels them "not available".
 
@@ -74,6 +76,36 @@ type GtTrade = {
 function num(value: unknown): number | null {
   const n = typeof value === "string" ? Number(value) : value;
   return typeof n === "number" && Number.isFinite(n) ? n : null;
+}
+
+const DEX_LABELS: Record<string, string> = {
+  pumpfun: "Pump.fun",
+  pumpswap: "PumpSwap",
+  raydium: "Raydium",
+  meteora: "Meteora",
+  orca: "Orca",
+  jupiter: "Jupiter",
+};
+
+function dexLabel(dexId: string): string {
+  return DEX_LABELS[dexId] ?? dexId.charAt(0).toUpperCase() + dexId.slice(1);
+}
+
+// External trade link for one pool. Raydium pools deep-link to the Raydium
+// swap prefilled with this pool's pair; Pump.fun/PumpSwap coins (mint ends
+// in "pump") link to their pump.fun coin page, which is also where PumpSwap
+// trading for graduated coins is reached from. Other DEXes fall back to the
+// pair's DexScreener page rather than a guessed URL.
+function poolTradeUrl(pair: DexPair, mint: string): string | null {
+  const isBase = pair.baseToken.address === mint;
+  const other = isBase ? pair.quoteToken : pair.baseToken;
+  if (pair.dexId === "raydium" && BASE58.test(other.address ?? "")) {
+    return `https://raydium.io/swap/?inputMint=${other.address}&outputMint=${mint}`;
+  }
+  if ((pair.dexId === "pumpfun" || pair.dexId === "pumpswap") && mint.endsWith("pump")) {
+    return `https://pump.fun/coin/${mint}`;
+  }
+  return httpsUrl(pair.url);
 }
 
 function httpsUrl(value: unknown): string | null {
@@ -187,10 +219,55 @@ export async function GET(req: NextRequest) {
         { status: 404 },
       );
     }
-    // Most liquid pair is the headline pool (same rule as /api/trending).
-    const pair = [...pairs].sort(
+    // Most liquid pair is the headline pool (same rule as /api/trending),
+    // but every pair DexScreener returns is listed in `pools` below so
+    // Pump.fun, PumpSwap, Raydium and any other venue all show.
+    const sortedPairs = [...pairs].sort(
       (a, b) => (b.liquidity?.usd ?? 0) - (a.liquidity?.usd ?? 0),
-    )[0];
+    );
+    const pair = sortedPairs[0];
+    const pools = sortedPairs.map((p) => {
+      const mintIsBase = p.baseToken.address === address;
+      const other = mintIsBase ? p.quoteToken : p.baseToken;
+      return {
+        dexId: p.dexId,
+        dex: dexLabel(p.dexId),
+        poolAddress: p.pairAddress,
+        quoteSymbol: other.symbol || "",
+        quoteAddress: other.address,
+        // DexScreener prices the pair's base token; when our mint is the
+        // quote side the price describes the other token, so it stays null.
+        priceUsd: mintIsBase ? num(p.priceUsd) : null,
+        priceNative: mintIsBase ? num(p.priceNative) : null,
+        liquidityUsd: num(p.liquidity?.usd),
+        volume24h: num(p.volume?.h24),
+        volume1h: num(p.volume?.h1),
+        buys24h: num(p.txns?.h24?.buys),
+        sells24h: num(p.txns?.h24?.sells),
+        pairCreatedAt: num(p.pairCreatedAt),
+        dexScreenerUrl: httpsUrl(p.url),
+        tradeUrl: poolTradeUrl(p, address),
+      };
+    });
+    // One live badge per venue that actually has a pool for this mint.
+    const sources = [...new Set(pools.map((p) => p.dexId))].map((dexId) => ({
+      dexId,
+      label: dexLabel(dexId),
+      live: true as const,
+      poolCount: pools.filter((p) => p.dexId === dexId).length,
+    }));
+    const raydiumPool = pools.find((p) => p.dexId === "raydium");
+    const links = {
+      jupiter: `https://jup.ag/swap/SOL-${address}`,
+      // Only when a Raydium pool really exists for this mint.
+      raydium: raydiumPool
+        ? `https://raydium.io/swap/?inputMint=${raydiumPool.quoteAddress}&outputMint=${address}`
+        : null,
+      raydiumPool: raydiumPool?.poolAddress ?? null,
+      // Pump.fun mints carry the "pump" suffix; other mints get no link
+      // rather than a pump.fun page that does not exist.
+      pumpFun: address.endsWith("pump") ? `https://pump.fun/coin/${address}` : null,
+    };
     const isBase = pair.baseToken.address === address;
     const token = isBase ? pair.baseToken : pair.quoteToken;
     const quote = isBase ? pair.quoteToken : pair.baseToken;
@@ -284,6 +361,9 @@ export async function GET(req: NextRequest) {
           h6: isBase ? num(pair.priceChange?.h6) : null,
           h24: isBase ? num(pair.priceChange?.h24) : null,
         },
+        pools,
+        sources,
+        links,
         bonding,
         creator: {
           address:
@@ -294,6 +374,13 @@ export async function GET(req: NextRequest) {
           holders: num(gt?.holders?.count),
           mintAuthority: gt?.mint_authority ?? null,
           freezeAuthority: gt?.freeze_authority ?? null,
+          // GeckoTerminal token info (incl. launchpad_details: graduation %,
+          // completed/completed_at, migrated_destination_pool_address) and
+          // DexScreener return no creator-fee earnings field, so this stays
+          // an honest null — never estimated from volume.
+          fees: null,
+          feesNote:
+            "Creator fee data is not available from the data source: DexScreener and GeckoTerminal do not return creator fee earnings.",
           source: gt ? "GeckoTerminal token info" : null,
         },
       },

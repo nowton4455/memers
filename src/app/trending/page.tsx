@@ -13,6 +13,9 @@ type Coin = {
   buys: number;
   url: string;
   launchUrl?: string;
+  dexId?: string;
+  liquidityUsd?: number;
+  volume24h?: number;
 };
 const money = (n: number) =>
   new Intl.NumberFormat("en-US", {
@@ -109,8 +112,9 @@ export default function Trending() {
         </div>
       </div>
       <p className="status-note" style={{ marginBottom: 16, fontSize: 12 }}>
-        Live DEX Screener data from recent profiles and active Raydium pools.
-        Trending ranks by buys in the last hour; New ranks by pool creation time.
+        Live DEX Screener data from recent profiles and Raydium API v3 top
+        pools by 24h volume. Trending ranks by buys in the last hour; New
+        ranks by pool creation time. Click a coin to open its full coin page.
       </p>
       {error ? (
         <p role="alert" className="pools-error">
@@ -125,7 +129,12 @@ export default function Trending() {
           {tokens.map((coin) => (
             <article className="coin-card" key={coin.mint}>
               <div className="coin-header">
-                <div className="coin-identity">
+                <Link
+                  href={`/coin/${coin.mint}`}
+                  className="coin-identity"
+                  aria-label={`View ${coin.name} coin page`}
+                  style={{ textDecoration: "none", color: "inherit" }}
+                >
                   {coin.image ? (
                     <img
                       className="coin-logo"
@@ -142,7 +151,7 @@ export default function Trending() {
                     <h3>{coin.name}</h3>
                     <p className="coin-symbol">${coin.symbol}</p>
                   </div>
-                </div>
+                </Link>
                 <div className="coin-cap">
                   Market Cap:
                   <strong>
@@ -155,6 +164,10 @@ export default function Trending() {
               </p>
               <p className="coin-buys">
                 ◷ Activity: {coin.buys.toLocaleString()} buys/1h
+                {coin.dexId
+                  ? ` · ${coin.dexId === "pumpfun" ? "Pump.fun" : coin.dexId === "pumpswap" ? "PumpSwap" : coin.dexId === "raydium" ? "Raydium" : coin.dexId}`
+                  : ""}
+                {coin.volume24h ? ` · ${money(coin.volume24h)} volume/24h` : ""}
               </p>
               <div className="coin-bottom">
                 <div className="coin-links">
@@ -183,10 +196,18 @@ export default function Trending() {
                     <Search size={16} />
                   </a>
                 </div>
-                <button className="copy-button" onClick={() => copy(coin)}>
-                  <Zap size={16} />
-                  Copy Coin
-                </button>
+                <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                  <Link
+                    href={`/coin/${coin.mint}`}
+                    style={{ color: "#a5b4fc", fontSize: 14, fontWeight: 600 }}
+                  >
+                    View coin
+                  </Link>
+                  <button className="copy-button" onClick={() => copy(coin)}>
+                    <Zap size={16} />
+                    Copy Coin
+                  </button>
+                </div>
               </div>
             </article>
           ))}

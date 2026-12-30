@@ -7,14 +7,25 @@ type Profile = {
 };
 type Pair = {
   dexId: string;
+  pairAddress?: string;
   baseToken: { address: string; name: string; symbol: string };
   marketCap?: number;
   fdv?: number;
   liquidity?: { usd?: number };
+  volume?: { h24?: number };
   txns?: { h1?: { buys?: number } };
   info?: { imageUrl?: string };
   url: string;
   pairCreatedAt?: number;
+};
+// Raydium API v3 pool item (api-v3.raydium.io/pools/info/list): id is the
+// pool address, tvl is pool liquidity in USD, day.volume is 24h volume.
+type RaydiumPool = {
+  id: string;
+  mintA: { address: string; logoURI?: string };
+  mintB: { address: string; logoURI?: string };
+  tvl?: number;
+  day?: { volume?: number };
 };
 export async function GET(req: NextRequest) {
   try {
@@ -23,17 +34,31 @@ export async function GET(req: NextRequest) {
     const options = { next: { revalidate: 60 }, signal: AbortSignal.timeout(10000) };
     const sources = await Promise.allSettled([
       fetch("https://api.dexscreener.com/token-profiles/latest/v1", options).then(async r => { if(!r.ok) throw new Error("Profiles unavailable"); return await r.json() as Profile[]; }),
-      fetch("https://api-v3.raydium.io/pools/info/list?poolType=all&poolSortField=volume24h&sortType=desc&pageSize=20&page=1", options).then(async r => {
+      // Raydium API v3 top pools by 24h volume, so active Raydium coins are
+      // discovered even when they have no recent DexScreener profile.
+      fetch("https://api-v3.raydium.io/pools/info/list?poolType=all&poolSortField=volume24h&sortType=desc&pageSize=50&page=1", options).then(async r => {
         if(!r.ok) throw new Error("Pool discovery unavailable");
-        const data = await r.json() as { data?: { data?: { mintA: { address: string; logoURI?: string }; mintB: { address: string; logoURI?: string } }[] } };
+        const data = await r.json() as { data?: { data?: RaydiumPool[] } };
         return (data.data?.data || []).flatMap(p => [p.mintA,p.mintB]).map(m => ({ chainId: "solana", tokenAddress: m.address, icon: m.logoURI }));
       }),
     ]);
-    const profiles: Profile[] = sources.flatMap(r => r.status === "fulfilled" && Array.isArray(r.value) ? r.value : []);
     if(sources.every(r => r.status === "rejected")) throw new Error("Token discovery unavailable");
+    const dexProfiles: Profile[] = sources[0].status === "fulfilled" && Array.isArray(sources[0].value) ? sources[0].value : [];
+    const raydiumProfiles: Profile[] = sources[1].status === "fulfilled" && Array.isArray(sources[1].value) ? sources[1].value : [];
     const excluded = new Set(["So11111111111111111111111111111111111111112", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]);
     const unique = new Map<string,Profile>();
-    for(const profile of profiles) if(profile.chainId === "solana" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(profile.tokenAddress) && !excluded.has(profile.tokenAddress) && !unique.has(profile.tokenAddress)) unique.set(profile.tokenAddress,profile);
+    const addProfile = (profile: Profile) => {
+      if(profile.chainId !== "solana" || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(profile.tokenAddress) || excluded.has(profile.tokenAddress)) return;
+      const old = unique.get(profile.tokenAddress);
+      if(!old) unique.set(profile.tokenAddress, profile);
+      else unique.set(profile.tokenAddress, { ...old, icon: old.icon || profile.icon, description: old.description || profile.description });
+    };
+    // Reserve candidate slots for Raydium top-pool mints first (except on the
+    // Pump.fun tab, where they would only be filtered out) so a long profile
+    // list can never push Raydium pools out of the 60-token lookup.
+    if(platform !== "pumpfun") for(const profile of raydiumProfiles.slice(0,30)) addProfile(profile);
+    for(const profile of dexProfiles) addProfile(profile);
+    if(platform === "pumpfun") for(const profile of raydiumProfiles) addProfile(profile);
     const solana = [...unique.values()].slice(0,60);
     if (!solana.length) return NextResponse.json({ tokens: [], source: "DEX Screener / Raydium" });
     const batches = [solana.slice(0,30),solana.slice(30)].filter(batch => batch.length);
@@ -69,7 +94,13 @@ export async function GET(req: NextRequest) {
         marketCap: p.marketCap || p.fdv || 0,
         buys: p.txns?.h1?.buys || 0,
         url: p.url,
-        launchUrl: p.dexId === "pumpfun" ? `https://pump.fun/coin/${p.baseToken.address}` : "",
+        dexId: p.dexId,
+        poolAddress: p.pairAddress || "",
+        liquidityUsd: p.liquidity?.usd || 0,
+        volume24h: p.volume?.h24 || 0,
+        // Pump.fun mints end in "pump" and keep their coin page after
+        // graduating to PumpSwap, so link by suffix as well as by venue.
+        launchUrl: p.dexId.startsWith("pump") || p.baseToken.address.endsWith("pump") ? `https://pump.fun/coin/${p.baseToken.address}` : "",
       }));
     return NextResponse.json({
       tokens,

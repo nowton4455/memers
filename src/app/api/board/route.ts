@@ -2,9 +2,12 @@ import { NextResponse } from "next/server";
 
 /**
  * Board data — real market data only, aggregated server-side from:
- *  - GeckoTerminal API v2 (new pools, trending pools, pump-fun / pumpswap pools)
+ *  - GeckoTerminal API v2 (new pools, trending pools, pump-fun / pumpswap /
+ *    raydium / meteora pools)
  *  - DexScreener API (latest token profiles + boosts, enriched via tokens/v1,
- *    plus latest/dex/search)
+ *    plus latest/dex/search; tokens/v1 also backfills missing coin images)
+ *  - Raydium official API v3 (pools/info/list sorted by 24h volume) for the
+ *    live Raydium pools list, merged with GeckoTerminal's raydium pools
  *
  * Nothing here is invented: a field a source does not provide stays null and
  * the UI renders "—". The only derived number is bondingProgress, an estimate
@@ -32,7 +35,24 @@ type BoardCoin = {
   sells24h: number | null;
   pairCreatedAt: number | null; // epoch ms
   bondingProgress: number | null; // 0-100, estimate, bonding-stage coins only
+  poolAddress: string | null; // pool/pair address when the source provides it
   url: string | null; // source pair page (DexScreener / GeckoTerminal)
+  source: string;
+};
+
+type RaydiumPool = {
+  id: string; // Raydium pool id / pool address
+  name: string | null; // e.g. "Wrapped SOL / USD Coin" when provided
+  symbolPair: string | null; // e.g. "SOL/USDC"
+  symbolA: string | null;
+  symbolB: string | null;
+  mintA: string | null;
+  mintB: string | null;
+  tvl: number | null;
+  volume24h: number | null;
+  aprDay: number | null; // day APR %, Raydium official API only
+  feeRate: number | null; // decimal fee rate, Raydium official API only
+  url: string; // raydium.io pool link
   source: string;
 };
 
@@ -65,6 +85,7 @@ function dexLabel(dex: string): string {
     pumpfun: "Pump.fun",
     pumpswap: "PumpSwap",
     raydium: "Raydium",
+    "raydium-launchlab": "Raydium LaunchLab",
     orca: "Orca",
     meteora: "Meteora",
     "meteora-damm-v2": "Meteora",
@@ -129,6 +150,7 @@ function parseGecko(
   payload: GtResponse,
   out: BoardCoin[],
   solPrices: number[],
+  raydiumPools: RaydiumPool[] = [],
 ): void {
   const tokens = new Map<string, GtIncluded["attributes"]>();
   for (const inc of payload.included ?? []) {
@@ -141,9 +163,37 @@ function parseGecko(
     const baseId = pool.relationships?.base_token?.data?.id ?? "";
     const address = baseId.replace(/^solana_/, "");
     const dex = pool.relationships?.dex?.data?.id ?? "";
+    const quoteId = pool.relationships?.quote_token?.data?.id ?? "";
+    const quoteAddress = quoteId.replace(/^solana_/, "");
+
+    // Raydium pools are collected even when the base token is SOL/USDC/USDT
+    // (excluded as board coins, but their pools are real top Raydium pools).
+    // GeckoTerminal has no APR/fee rate, so those stay null here and are
+    // filled from the Raydium official API when the same pool appears there.
+    if (dex.startsWith("raydium") && a.address && ADDRESS_RE.test(a.address)) {
+      const pairParts = (a.name ?? "").split("/").map((s) => s.trim());
+      const symbolA = tokens.get(address)?.symbol || pairParts[0] || null;
+      const symbolB = tokens.get(quoteAddress)?.symbol || pairParts[1] || null;
+      raydiumPools.push({
+        id: a.address,
+        name: a.name?.trim() || null,
+        symbolPair:
+          symbolA && symbolB ? `${symbolA}/${symbolB}` : a.name?.trim() || null,
+        symbolA,
+        symbolB,
+        mintA: ADDRESS_RE.test(address) ? address : null,
+        mintB: ADDRESS_RE.test(quoteAddress) ? quoteAddress : null,
+        tvl: num(a.reserve_in_usd),
+        volume24h: num(a.volume_usd?.h24),
+        aprDay: null,
+        feeRate: null,
+        url: `https://raydium.io/liquidity/increase/?mode=add&pool_id=${a.address}`,
+        source: "GeckoTerminal",
+      });
+    }
+
     if (!ADDRESS_RE.test(address) || EXCLUDED.has(address) || !dex) continue;
 
-    const quoteId = pool.relationships?.quote_token?.data?.id ?? "";
     if (quoteId.endsWith("So11111111111111111111111111111111111111112")) {
       const sol = num(a.quote_token_price_usd);
       if (sol && sol > 0) solPrices.push(sol);
@@ -175,6 +225,7 @@ function parseGecko(
       sells24h: num(a.transactions?.h24?.sells),
       pairCreatedAt: Number.isFinite(created) ? created : null,
       bondingProgress: null, // filled in after SOL price is known
+      poolAddress: a.address && ADDRESS_RE.test(a.address) ? a.address : null,
       url: a.address
         ? `https://www.geckoterminal.com/solana/pools/${a.address}`
         : null,
@@ -194,6 +245,8 @@ type DsPair = {
   chainId?: string;
   dexId?: string;
   url?: string;
+  pairAddress?: string;
+  icon?: string;
   baseToken?: { address?: string; name?: string; symbol?: string };
   quoteToken?: { address?: string };
   priceUsd?: string;
@@ -232,7 +285,7 @@ function parseDexPair(
     address,
     name,
     symbol,
-    image: p.info?.imageUrl || icons.get(address) || null,
+    image: p.info?.imageUrl || p.icon || icons.get(address) || null,
     dex,
     dexLabel: dexLabel(dex),
     stage: stageOf(address, dex),
@@ -247,9 +300,106 @@ function parseDexPair(
     sells24h: num(p.txns?.h24?.sells),
     pairCreatedAt: num(p.pairCreatedAt),
     bondingProgress: null,
+    poolAddress:
+      p.pairAddress && ADDRESS_RE.test(p.pairAddress) ? p.pairAddress : null,
     url: p.url && /^https:\/\//.test(p.url) ? p.url : null,
     source: "DexScreener",
   });
+}
+
+/* ---------------- Raydium official API ---------------- */
+
+type RaydiumMint = {
+  address?: string;
+  symbol?: string;
+  name?: string;
+  logoURI?: string;
+};
+type RaydiumApiPool = {
+  id?: string;
+  mintA?: RaydiumMint;
+  mintB?: RaydiumMint;
+  feeRate?: number;
+  tvl?: number;
+  day?: { volume?: number; apr?: number };
+};
+type RaydiumApiResponse = {
+  success?: boolean;
+  data?: { count?: number; data?: RaydiumApiPool[] } | RaydiumApiPool[];
+};
+
+function parseRaydiumOfficial(payload: RaydiumApiResponse): RaydiumPool[] {
+  const list = Array.isArray(payload.data)
+    ? payload.data
+    : (payload.data?.data ?? []);
+  const pools: RaydiumPool[] = [];
+  for (const p of list) {
+    if (!p.id || !ADDRESS_RE.test(p.id)) continue;
+    const symbolA = p.mintA?.symbol || null;
+    const symbolB = p.mintB?.symbol || null;
+    const nameA = p.mintA?.name || symbolA;
+    const nameB = p.mintB?.name || symbolB;
+    pools.push({
+      id: p.id,
+      name: nameA && nameB ? `${nameA} / ${nameB}` : null,
+      symbolPair: symbolA && symbolB ? `${symbolA}/${symbolB}` : null,
+      symbolA,
+      symbolB,
+      mintA:
+        p.mintA?.address && ADDRESS_RE.test(p.mintA.address)
+          ? p.mintA.address
+          : null,
+      mintB:
+        p.mintB?.address && ADDRESS_RE.test(p.mintB.address)
+          ? p.mintB.address
+          : null,
+      tvl: num(p.tvl),
+      volume24h: num(p.day?.volume),
+      aprDay: num(p.day?.apr),
+      feeRate: num(p.feeRate),
+      url: `https://raydium.io/liquidity/increase/?mode=add&pool_id=${p.id}`,
+      source: "Raydium",
+    });
+  }
+  return pools;
+}
+
+/**
+ * Official Raydium pools carry APR + fee rate; GeckoTerminal raydium pools
+ * fill any gaps (and stand alone if the official API is down). Deduped by
+ * pool id, ranked by real 24h volume.
+ */
+function mergeRaydiumPools(
+  official: RaydiumPool[],
+  gecko: RaydiumPool[],
+): RaydiumPool[] {
+  const byId = new Map<string, RaydiumPool>();
+  for (const pool of [...official, ...gecko]) {
+    const existing = byId.get(pool.id);
+    if (!existing) {
+      byId.set(pool.id, pool);
+      continue;
+    }
+    byId.set(pool.id, {
+      ...existing,
+      name: existing.name ?? pool.name,
+      symbolPair: existing.symbolPair ?? pool.symbolPair,
+      symbolA: existing.symbolA ?? pool.symbolA,
+      symbolB: existing.symbolB ?? pool.symbolB,
+      mintA: existing.mintA ?? pool.mintA,
+      mintB: existing.mintB ?? pool.mintB,
+      tvl: existing.tvl ?? pool.tvl,
+      volume24h: existing.volume24h ?? pool.volume24h,
+      aprDay: existing.aprDay ?? pool.aprDay,
+      feeRate: existing.feeRate ?? pool.feeRate,
+    });
+  }
+  return [...byId.values()]
+    // Drop dust-TVL pools: volume-sorted lists surface wash/junk pools with
+    // a few dollars of TVL and absurd APRs that would mislead the board.
+    .filter((p) => p.tvl === null || p.tvl >= 1000)
+    .sort((a, b) => (b.volume24h ?? -1) - (a.volume24h ?? -1))
+    .slice(0, 15);
 }
 
 /* ---------------- merge + classify ---------------- */
@@ -283,6 +433,7 @@ function mergeCoins(coins: BoardCoin[]): BoardCoin[] {
       buys24h: primary.buys24h ?? secondary.buys24h,
       sells24h: primary.sells24h ?? secondary.sells24h,
       pairCreatedAt: primary.pairCreatedAt ?? secondary.pairCreatedAt,
+      poolAddress: primary.poolAddress ?? secondary.poolAddress,
       url: primary.url ?? secondary.url,
     });
   }
@@ -297,6 +448,8 @@ export async function GET() {
   const coins: BoardCoin[] = [];
   const solPrices: number[] = [];
   const sources: string[] = [];
+  const raydiumGeckoPools: RaydiumPool[] = [];
+  let raydiumOfficialPools: RaydiumPool[] = [];
 
   const geckoJobs: Array<[string, string]> = [
     ["GeckoTerminal new pools", `${GT}/new_pools?page=1&${INCLUDE}`],
@@ -308,20 +461,45 @@ export async function GET() {
       `${GT}/dexes/pump-fun/pools?page=1&sort=h24_volume_usd_desc&${INCLUDE}`,
     ],
     [
+      // Page 2 widens the bonding-curve candidate pool for Final Stretch /
+      // King of the Hill beyond the top-volume page.
+      "GeckoTerminal pump.fun pools",
+      `${GT}/dexes/pump-fun/pools?page=2&sort=h24_volume_usd_desc&${INCLUDE}`,
+    ],
+    [
       "GeckoTerminal PumpSwap pools",
       `${GT}/dexes/pumpswap/pools?page=1&sort=h24_volume_usd_desc&${INCLUDE}`,
     ],
+    [
+      "GeckoTerminal Raydium pools",
+      `${GT}/dexes/raydium/pools?page=1&sort=h24_volume_usd_desc&${INCLUDE}`,
+    ],
+    [
+      "GeckoTerminal Meteora pools",
+      `${GT}/dexes/meteora/pools?page=1&sort=h24_volume_usd_desc&${INCLUDE}`,
+    ],
   ];
 
-  const geckoResults = await Promise.allSettled(
-    geckoJobs.map(([, url]) => fetchJson<GtResponse>(url)),
-  );
+  const [geckoResults, raydiumRes] = await Promise.all([
+    Promise.allSettled(
+      geckoJobs.map(([, url]) => fetchJson<GtResponse>(url)),
+    ),
+    Promise.allSettled([
+      fetchJson<RaydiumApiResponse>(
+        "https://api-v3.raydium.io/pools/info/list?poolType=all&poolSortField=volume24h&sortType=desc&pageSize=20&page=1",
+      ),
+    ]).then((r) => r[0]),
+  ]);
   geckoResults.forEach((r, i) => {
     if (r.status === "fulfilled") {
-      parseGecko(r.value, coins, solPrices);
+      parseGecko(r.value, coins, solPrices, raydiumGeckoPools);
       if (!sources.includes(geckoJobs[i][0])) sources.push(geckoJobs[i][0]);
     }
   });
+  if (raydiumRes.status === "fulfilled") {
+    raydiumOfficialPools = parseRaydiumOfficial(raydiumRes.value);
+    if (raydiumOfficialPools.length) sources.push("Raydium official API");
+  }
 
   // DexScreener: latest profiles + top boosts give candidate mints (with
   // icons); tokens/v1 enriches them with real pair stats. Search adds
@@ -469,21 +647,84 @@ export async function GET() {
   if (newPairs.length < 8) newPairs = fresh;
   newPairs = newPairs.slice(0, COLUMN_LIMIT);
 
-  // King of the Hill: highest market cap coin still on the bonding curve
-  // (pump.fun's own definition); fall back to highest 24h volume overall.
-  const kingBonding = [...bonding].sort((a, b) => mcapOf(b) - mcapOf(a))[0];
-  const kingByVolume = [...merged].sort(
-    (a, b) => (b.volume24h ?? -1) - (a.volume24h ?? -1),
-  )[0];
-  const king = kingBonding && mcapOf(kingBonding) > 0 ? kingBonding : kingByVolume ?? null;
+  // King of the Hill (pump.fun's own definition): highest market cap coin
+  // still on the bonding curve. Only genuine pump.fun bonding candidates
+  // qualify — pump-suffix mint, bonding stage, not yet at 100% progress.
+  // A coin whose FDV is more than 2x the graduation market cap while still
+  // supposedly bonding is suspicious / non-bonding (stale or mislabelled
+  // pool) and is excluded. Market cap is preferred over FDV for ranking.
+  // No volume fallback: a migrated/other coin is never crowned.
+  const kingCandidates = bonding.filter((c) => {
+    if (!c.address.endsWith("pump")) return false;
+    if (c.bondingProgress !== null && c.bondingProgress >= 100) return false;
+    if (
+      graduationMcapUsd &&
+      c.fdv !== null &&
+      c.fdv > 2 * graduationMcapUsd
+    ) {
+      return false;
+    }
+    return mcapOf(c) > 0;
+  });
+  const king =
+    [...kingCandidates].sort((a, b) => mcapOf(b) - mcapOf(a))[0] ?? null;
+
+  // Backfill missing coin images from DexScreener tokens/v1 (icon /
+  // info.imageUrl) for the coins actually shown on the board. Same object
+  // references sit in the columns/king, so mutating image updates them all.
+  const shown = new Map<string, BoardCoin>();
+  for (const coin of [...newPairs, ...finalStretch, ...migrated]) {
+    shown.set(coin.address, coin);
+  }
+  if (king) shown.set(king.address, king);
+  const missingImages = [...shown.values()].filter((c) => !c.image);
+  if (missingImages.length) {
+    const batches: string[][] = [];
+    for (let i = 0; i < Math.min(missingImages.length, 90); i += 30) {
+      batches.push(missingImages.slice(i, i + 30).map((c) => c.address));
+    }
+    const imageResults = await Promise.allSettled(
+      batches.map((batch) =>
+        fetchJson<DsPair[]>(`${DS}/tokens/v1/solana/${batch.join(",")}`),
+      ),
+    );
+    let filled = 0;
+    for (const r of imageResults) {
+      if (r.status !== "fulfilled" || !Array.isArray(r.value)) continue;
+      for (const pair of r.value) {
+        const addr = pair.baseToken?.address ?? "";
+        const coin = shown.get(addr);
+        const image = pair.info?.imageUrl || pair.icon || null;
+        if (coin && !coin.image && image) {
+          coin.image = image;
+          filled++;
+        }
+        // Also backfill the pool address if the board source lacked one.
+        if (
+          coin &&
+          !coin.poolAddress &&
+          pair.pairAddress &&
+          ADDRESS_RE.test(pair.pairAddress)
+        ) {
+          coin.poolAddress = pair.pairAddress;
+        }
+      }
+    }
+    if (filled > 0) sources.push("DexScreener image enrichment");
+  }
+
+  const raydiumPools = mergeRaydiumPools(
+    raydiumOfficialPools,
+    raydiumGeckoPools,
+  );
 
   return NextResponse.json({
     king,
-    kingBasis:
-      king && king === kingBonding
-        ? "Highest market cap coin still on the bonding curve"
-        : "Highest 24h volume coin on the board",
+    kingBasis: king
+      ? "Highest market cap pump.fun coin still on the bonding curve"
+      : "No qualifying bonding-curve coin right now",
     columns: { newPairs, finalStretch, migrated },
+    raydiumPools,
     solPriceUsd,
     graduationMcapUsd,
     finalStretchMinProgress: FINAL_STRETCH_MIN_PROGRESS,

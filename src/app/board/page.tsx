@@ -30,7 +30,24 @@ type BoardCoin = {
   sells24h: number | null;
   pairCreatedAt: number | null;
   bondingProgress: number | null;
+  poolAddress: string | null;
   url: string | null;
+  source: string;
+};
+
+type RaydiumPool = {
+  id: string;
+  name: string | null;
+  symbolPair: string | null;
+  symbolA: string | null;
+  symbolB: string | null;
+  mintA: string | null;
+  mintB: string | null;
+  tvl: number | null;
+  volume24h: number | null;
+  aprDay: number | null;
+  feeRate: number | null;
+  url: string;
   source: string;
 };
 
@@ -42,6 +59,7 @@ type BoardData = {
     finalStretch: BoardCoin[];
     migrated: BoardCoin[];
   };
+  raydiumPools?: RaydiumPool[];
   solPriceUsd: number | null;
   graduationMcapUsd: number | null;
   finalStretchMinProgress: number;
@@ -50,6 +68,40 @@ type BoardData = {
 };
 
 type SortKey = "board" | "mcap" | "volume" | "newest" | "oldest";
+
+type DexFilter = "all" | "pumpfun" | "pumpswap" | "raydium" | "meteora";
+
+const DEX_FILTERS: Array<{ key: DexFilter; label: string }> = [
+  { key: "all", label: "All" },
+  { key: "pumpfun", label: "Pump.fun" },
+  { key: "pumpswap", label: "PumpSwap" },
+  { key: "raydium", label: "Raydium" },
+  { key: "meteora", label: "Meteora" },
+];
+
+function dexFamily(coin: BoardCoin): DexFilter | "other" {
+  const dex = coin.dex.toLowerCase();
+  if (dex === "pump-fun" || dex === "pumpfun") return "pumpfun";
+  if (dex === "pumpswap") return "pumpswap";
+  if (dex.startsWith("raydium")) return "raydium";
+  if (dex.startsWith("meteora")) return "meteora";
+  return "other";
+}
+
+const shortAddress = (addr: string | null) =>
+  addr ? `${addr.slice(0, 4)}…${addr.slice(-4)}` : "—";
+
+const pct = (n: number | null) =>
+  n === null
+    ? "—"
+    : `${new Intl.NumberFormat("en-US", {
+        notation: "compact",
+        maximumFractionDigits: 2,
+      }).format(n)}%`;
+
+// Raydium feeRate is a decimal (0.0025 = 0.25%).
+const feePct = (n: number | null) =>
+  n === null ? "—" : `${(n <= 1 ? n * 100 : n).toFixed(2)}%`;
 
 const REFRESH_MS = 30_000;
 
@@ -304,12 +356,117 @@ function Column({
   );
 }
 
+function RaydiumPoolsSection({ pools }: { pools: RaydiumPool[] }) {
+  return (
+    <section
+      aria-label="Raydium live pools"
+      className="mt-5 rounded-xl border border-[#22242d] bg-[#16161a]"
+    >
+      <header className="border-b border-[#22242d] px-4 py-3">
+        <h2 className="flex items-center gap-2 text-base font-bold text-sky-400">
+          <span className="relative flex h-2.5 w-2.5" aria-hidden="true">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-60" />
+            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-sky-400" />
+          </span>
+          Raydium Live Pools
+          <span className="ml-auto rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] font-semibold text-zinc-300">
+            {pools.length}
+          </span>
+        </h2>
+        <p className="mt-0.5 text-[11px] leading-snug text-zinc-500">
+          Top Raydium pools by 24h volume — Raydium official API merged with
+          GeckoTerminal. “—” means that source did not provide the figure.
+        </p>
+      </header>
+      {pools.length === 0 ? (
+        <div className="pools-empty" style={{ padding: 24 }}>
+          No Raydium pools returned by the data sources right now.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-[#22242d] text-[10px] uppercase tracking-wide text-zinc-500">
+                <th scope="col" className="px-4 py-2 font-semibold">
+                  Pool
+                </th>
+                <th scope="col" className="px-4 py-2 text-right font-semibold">
+                  TVL
+                </th>
+                <th scope="col" className="px-4 py-2 text-right font-semibold">
+                  Vol 24h
+                </th>
+                <th scope="col" className="px-4 py-2 text-right font-semibold">
+                  APR (day)
+                </th>
+                <th scope="col" className="px-4 py-2 text-right font-semibold">
+                  Fee
+                </th>
+                <th scope="col" className="px-4 py-2 text-right font-semibold">
+                  <span className="sr-only">Open on Raydium</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {pools.slice(0, 10).map((pool) => (
+                <tr
+                  key={pool.id}
+                  className="border-b border-[#1c1e26] transition-colors last:border-0 hover:bg-[#14141b]"
+                >
+                  <td className="px-4 py-2.5">
+                    <p className="font-bold leading-tight">
+                      {pool.symbolPair ?? pool.name ?? shortAddress(pool.id)}
+                    </p>
+                    <p
+                      className="mt-0.5 truncate text-[11px] text-zinc-500"
+                      title={`Pool ${pool.id}${pool.mintA ? ` · mintA ${pool.mintA}` : ""}${pool.mintB ? ` · mintB ${pool.mintB}` : ""}`}
+                    >
+                      {pool.name && pool.symbolPair ? `${pool.name} · ` : ""}
+                      {shortAddress(pool.mintA)} / {shortAddress(pool.mintB)}
+                      {" · "}
+                      {pool.source}
+                    </p>
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-semibold">
+                    {money(pool.tvl)}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-semibold">
+                    {money(pool.volume24h)}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-semibold text-emerald-400">
+                    {pct(pool.aprDay)}
+                  </td>
+                  <td className="px-4 py-2.5 text-right font-semibold">
+                    {feePct(pool.feeRate)}
+                  </td>
+                  <td className="px-4 py-2.5 text-right">
+                    <a
+                      href={pool.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-sky-400 underline-offset-2 hover:underline"
+                      aria-label={`Open ${pool.symbolPair ?? "pool"} on Raydium`}
+                    >
+                      Raydium <ExternalLink size={12} />
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export default function BoardPage() {
   const [data, setData] = useState<BoardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [dexFilter, setDexFilter] = useState<DexFilter>("all");
   const [sort, setSort] = useState<SortKey>("board");
   const [now, setNow] = useState(() => Date.now());
   const hasData = useRef(false);
@@ -353,19 +510,25 @@ export default function BoardPage() {
     };
   }, [load]);
 
+  // 1s tick drives the "updated Xs ago" live indicator and coin ages.
+  useEffect(() => {
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, []);
+
   const filtered = useMemo(() => {
     if (!data) return null;
     const q = query.trim().toLowerCase();
     const apply = (coins: BoardCoin[]) =>
       sortCoins(
-        q
-          ? coins.filter(
-              (c) =>
-                c.name.toLowerCase().includes(q) ||
-                c.symbol.toLowerCase().includes(q) ||
-                c.address.toLowerCase().includes(q),
-            )
-          : coins,
+        coins.filter(
+          (c) =>
+            (dexFilter === "all" || dexFamily(c) === dexFilter) &&
+            (!q ||
+              c.name.toLowerCase().includes(q) ||
+              c.symbol.toLowerCase().includes(q) ||
+              c.address.toLowerCase().includes(q)),
+        ),
         sort,
       );
     return {
@@ -373,10 +536,37 @@ export default function BoardPage() {
       finalStretch: apply(data.columns.finalStretch),
       migrated: apply(data.columns.migrated),
     };
-  }, [data, query, sort]);
+  }, [data, query, sort, dexFilter]);
+
+  const dexCounts = useMemo(() => {
+    const counts: Record<DexFilter, number> = {
+      all: 0,
+      pumpfun: 0,
+      pumpswap: 0,
+      raydium: 0,
+      meteora: 0,
+    };
+    if (!data) return counts;
+    const seen = new Set<string>();
+    for (const coin of [
+      ...data.columns.newPairs,
+      ...data.columns.finalStretch,
+      ...data.columns.migrated,
+    ]) {
+      if (seen.has(coin.address)) continue;
+      seen.add(coin.address);
+      counts.all++;
+      const family = dexFamily(coin);
+      if (family !== "other") counts[family]++;
+    }
+    return counts;
+  }, [data]);
 
   const king = data?.king ?? null;
-  const searching = query.trim().length > 0;
+  const searching = query.trim().length > 0 || dexFilter !== "all";
+  const updatedSecondsAgo = data
+    ? Math.max(0, Math.floor((now - Date.parse(data.updatedAt)) / 1000))
+    : null;
 
   return (
     <section className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6">
@@ -384,21 +574,43 @@ export default function BoardPage() {
         <div>
           <h1 className="text-3xl font-bold">Coin Board</h1>
           <p className="mt-1 max-w-xl text-sm text-zinc-400">
-            Live Solana memecoins from DexScreener &amp; GeckoTerminal — new
-            pairs, coins nearing bonding-curve graduation, and recently
-            migrated coins.
+            Live Solana memecoins from DexScreener, GeckoTerminal &amp;
+            Raydium — new pairs, coins nearing bonding-curve graduation,
+            recently migrated coins, and top Raydium pools.
           </p>
         </div>
         <div className="flex items-center gap-2">
           {data && (
-            <span className="text-xs text-zinc-500">
-              Updated{" "}
+            <span className="inline-flex items-center gap-1.5 text-xs text-zinc-500">
+              <span className="relative flex h-2 w-2" aria-hidden="true">
+                <span
+                  className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${
+                    updatedSecondsAgo !== null && updatedSecondsAgo > 90
+                      ? "bg-amber-400"
+                      : "bg-emerald-400"
+                  }`}
+                />
+                <span
+                  className={`relative inline-flex h-2 w-2 rounded-full ${
+                    updatedSecondsAgo !== null && updatedSecondsAgo > 90
+                      ? "bg-amber-400"
+                      : "bg-emerald-400"
+                  }`}
+                />
+              </span>
+              Live · updated{" "}
+              {updatedSecondsAgo === null
+                ? "—"
+                : updatedSecondsAgo < 60
+                  ? `${updatedSecondsAgo}s ago`
+                  : `${Math.floor(updatedSecondsAgo / 60)}m ${updatedSecondsAgo % 60}s ago`}{" "}
+              (
               {new Date(data.updatedAt).toLocaleTimeString([], {
                 hour: "2-digit",
                 minute: "2-digit",
                 second: "2-digit",
-              })}{" "}
-              · auto-refresh 30s
+              })}
+              ) · auto-refresh 30s
             </span>
           )}
           <button
@@ -507,6 +719,35 @@ export default function BoardPage() {
         )}
       </div>
 
+      <div
+        className="mt-3 flex flex-wrap items-center gap-2"
+        role="group"
+        aria-label="Filter coins by DEX"
+      >
+        {DEX_FILTERS.map(({ key, label }) => {
+          const active = dexFilter === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setDexFilter(key)}
+              className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                active
+                  ? "border-[#5c02e4] bg-[#5c02e4] text-white"
+                  : "border-[#22242d] bg-[#101114] text-zinc-400 hover:border-[#5c02e4] hover:text-zinc-200"
+              }`}
+            >
+              {label}
+              <span className={active ? " text-white/70" : " text-zinc-600"}>
+                {" "}
+                {dexCounts[key]}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {error ? (
         <div className="mt-6">
           <p role="alert" className="pools-error">
@@ -518,9 +759,10 @@ export default function BoardPage() {
         </div>
       ) : loading || !filtered ? (
         <div className="pools-empty" style={{ marginTop: 24 }}>
-          Loading live coins from DexScreener &amp; GeckoTerminal…
+          Loading live coins from DexScreener, GeckoTerminal &amp; Raydium…
         </div>
       ) : (
+        <>
         <div className="mt-5 grid gap-4 lg:grid-cols-3">
           <Column
             title="New Pairs"
@@ -531,7 +773,7 @@ export default function BoardPage() {
             now={now}
             emptyText={
               searching
-                ? "No new pairs match your search."
+                ? "No new pairs match your filters."
                 : "No new pairs returned by the data sources right now."
             }
           />
@@ -548,7 +790,7 @@ export default function BoardPage() {
             now={now}
             emptyText={
               searching
-                ? "No final-stretch coins match your search."
+                ? "No final-stretch coins match your filters."
                 : "No bonding-curve coins near graduation right now."
             }
           />
@@ -561,11 +803,13 @@ export default function BoardPage() {
             now={now}
             emptyText={
               searching
-                ? "No migrated coins match your search."
+                ? "No migrated coins match your filters."
                 : "No recently migrated coins returned right now."
             }
           />
         </div>
+        <RaydiumPoolsSection pools={data?.raydiumPools ?? []} />
+        </>
       )}
 
       <p className="status-note" style={{ marginTop: 20, fontSize: 12 }}>

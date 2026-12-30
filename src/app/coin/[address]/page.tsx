@@ -49,6 +49,30 @@ type Coin = {
     h1: { buys: number | null; sells: number | null };
   };
   priceChange: { m5: number | null; h1: number | null; h6: number | null; h24: number | null };
+  pools: {
+    dexId: string;
+    dex: string;
+    poolAddress: string;
+    quoteSymbol: string;
+    quoteAddress: string;
+    priceUsd: number | null;
+    priceNative: number | null;
+    liquidityUsd: number | null;
+    volume24h: number | null;
+    volume1h: number | null;
+    buys24h: number | null;
+    sells24h: number | null;
+    pairCreatedAt: number | null;
+    dexScreenerUrl: string | null;
+    tradeUrl: string | null;
+  }[];
+  sources: { dexId: string; label: string; live: boolean; poolCount: number }[];
+  links: {
+    jupiter: string;
+    raydium: string | null;
+    raydiumPool: string | null;
+    pumpFun: string | null;
+  };
   bonding: {
     status: "bonding" | "migrated";
     progressPct: number | null;
@@ -62,6 +86,8 @@ type Coin = {
     holders: number | null;
     mintAuthority: string | null;
     freezeAuthority: string | null;
+    fees: number | null;
+    feesNote: string;
     source: string | null;
   };
 };
@@ -129,6 +155,11 @@ const card: React.CSSProperties = {
 };
 const label: React.CSSProperties = { fontSize: 12, color: "#6b7280", textTransform: "uppercase", letterSpacing: 0.5 };
 const muted: React.CSSProperties = { color: "#a1a1aa", fontSize: 14 };
+const badge: React.CSSProperties = {
+  display: "inline-flex", gap: 6, alignItems: "center", fontSize: 12, fontWeight: 600,
+  color: "#d4d4d8", border: "1px solid #2e2d3e", background: "#17181d",
+  borderRadius: 999, padding: "3px 10px",
+};
 
 export default function CoinPage() {
   const params = useParams<{ address: string }>();
@@ -139,6 +170,7 @@ export default function CoinPage() {
   const [updatedAt, setUpdatedAt] = useState("");
   const [trades, setTrades] = useState<Trade[]>([]);
   const [tradesError, setTradesError] = useState("");
+  const [tradesUpdatedAt, setTradesUpdatedAt] = useState("");
   const [comments, setComments] = useState<Comment[]>([]);
   const [commentsError, setCommentsError] = useState("");
   const [name, setName] = useState("");
@@ -177,6 +209,7 @@ export default function CoinPage() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Trades unavailable");
         setTrades(data.trades);
+        setTradesUpdatedAt(data.updatedAt || new Date().toISOString());
         setTradesError("");
       } catch (e) {
         if (signal?.aborted) return;
@@ -354,6 +387,16 @@ export default function CoinPage() {
                 <Search size={14} /> Solscan
               </a>
             </div>
+            {(coin.sources ?? []).length > 0 && (
+              <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }} aria-label="Live trading venues">
+                {coin.sources.map((s) => (
+                  <span key={s.dexId} style={badge}>
+                    <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#4ade80", display: "inline-block" }} />
+                    {s.label} live{s.poolCount > 1 ? ` · ${s.poolCount} pools` : ""}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         </div>
         <div style={{ textAlign: "right" }}>
@@ -423,6 +466,53 @@ export default function CoinPage() {
             </div>
           )}
 
+          {/* All pools across every venue DexScreener returns */}
+          <div style={card}>
+            <h2 style={{ fontSize: 18, fontWeight: 700, marginBottom: 4 }}>
+              All pools ({(coin.pools ?? []).length})
+            </h2>
+            <p style={{ fontSize: 12, color: "#6b7280", marginBottom: 12 }}>
+              Every Pump.fun, PumpSwap, Raydium and other pool for this mint, most liquid first. Trade opens the venue in your own wallet.
+            </p>
+            {!(coin.pools ?? []).length && <p style={muted}>No pools returned for this mint.</p>}
+            <div style={{ display: "grid", gap: 2 }}>
+              {(coin.pools ?? []).map((p, i) => (
+                <div key={p.poolAddress}
+                  style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", alignItems: "center", padding: "10px 0", borderTop: i ? "1px solid #1b1c22" : undefined, fontSize: 13 }}>
+                  <span style={badge}>
+                    <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#4ade80", display: "inline-block" }} />
+                    {p.dex}
+                  </span>
+                  <span style={{ minWidth: 120 }}>
+                    {coin.symbol}/{p.quoteSymbol || "—"}
+                    <span style={{ color: "#6b7280" }}> · {short(p.poolAddress)} · {age(p.pairCreatedAt, now)} old</span>
+                  </span>
+                  <span>Price <strong>{price(p.priceUsd)}</strong></span>
+                  <span>Liquidity <strong>{money(p.liquidityUsd)}</strong></span>
+                  <span>Volume 24h <strong>{money(p.volume24h)}</strong></span>
+                  {(p.buys24h !== null || p.sells24h !== null) && (
+                    <span style={{ color: "#a1a1aa" }}>
+                      {p.buys24h?.toLocaleString() ?? "—"} buys / {p.sells24h?.toLocaleString() ?? "—"} sells 24h
+                    </span>
+                  )}
+                  <span style={{ marginLeft: "auto", display: "inline-flex", gap: 12 }}>
+                    {p.tradeUrl && (
+                      <a href={p.tradeUrl} target="_blank" rel="noopener noreferrer"
+                        style={{ color: "#a5b4fc", fontWeight: 600, display: "inline-flex", gap: 4, alignItems: "center" }}>
+                        Trade on {p.dex} <ExternalLink size={13} />
+                      </a>
+                    )}
+                    {p.dexScreenerUrl && p.dexScreenerUrl !== p.tradeUrl && (
+                      <a href={p.dexScreenerUrl} target="_blank" rel="noopener noreferrer" style={{ color: "#a1a1aa" }}>
+                        DexScreener
+                      </a>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* Comments */}
           <div style={card}>
             <h2 style={{ fontSize: 18, fontWeight: 700, display: "flex", gap: 8, alignItems: "center" }}>
@@ -483,13 +573,21 @@ export default function CoinPage() {
             </p>
             <div style={{ display: "grid", gap: 10 }}>
               <a className="primary-action" style={{ height: 44, fontWeight: 600 }}
-                href={`https://jup.ag/swap/SOL-${coin.mint}`} target="_blank" rel="noopener noreferrer">
+                href={coin.links?.jupiter ?? `https://jup.ag/swap/SOL-${coin.mint}`} target="_blank" rel="noopener noreferrer">
                 Buy / Sell on Jupiter <ExternalLink size={16} />
               </a>
-              <a className="secondary-action" style={{ height: 44, fontWeight: 600 }}
-                href={`https://raydium.io/swap/?inputMint=sol&outputMint=${coin.mint}`} target="_blank" rel="noopener noreferrer">
-                Buy / Sell on Raydium <ExternalLink size={16} />
-              </a>
+              {coin.links?.raydium && (
+                <a className="secondary-action" style={{ height: 44, fontWeight: 600 }}
+                  href={coin.links.raydium} target="_blank" rel="noopener noreferrer">
+                  Buy / Sell on Raydium <ExternalLink size={16} />
+                </a>
+              )}
+              {coin.links?.pumpFun && (
+                <a className="secondary-action" style={{ height: 44, fontWeight: 600 }}
+                  href={coin.links.pumpFun} target="_blank" rel="noopener noreferrer">
+                  View / Trade on Pump.fun <ExternalLink size={16} />
+                </a>
+              )}
               <button className="copy-button" style={{ justifyContent: "center", height: 44 }} onClick={copyCoin}>
                 <Zap size={16} /> Copy Coin — launch your own
               </button>
@@ -563,6 +661,15 @@ export default function CoinPage() {
                 </div>
               )}
             </dl>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 12 }}>
+              <span style={muted}>Creator fees earned</span>
+              <strong>{coin.creator.fees !== null && coin.creator.fees !== undefined ? money(coin.creator.fees) : "Not available"}</strong>
+            </div>
+            {(coin.creator.fees === null || coin.creator.fees === undefined) && (
+              <p style={{ fontSize: 12, color: "#6b7280", marginTop: 4 }}>
+                {coin.creator.feesNote || "Creator fee data is not available from the data source, so none is shown."}
+              </p>
+            )}
             {coin.creator.source && (
               <p style={{ fontSize: 12, color: "#6b7280", marginTop: 10 }}>Source: {coin.creator.source}. Always verify on-chain before trusting.</p>
             )}
@@ -573,6 +680,7 @@ export default function CoinPage() {
             <h2 style={{ fontSize: 18, fontWeight: 700 }}>Live trades</h2>
             <p style={{ fontSize: 12, color: "#6b7280", margin: "4px 0 12px" }}>
               Real swaps on this pool via GeckoTerminal · auto-refreshes every 15s
+              {tradesUpdatedAt ? ` · updated ${ago(tradesUpdatedAt, now)}` : ""}
             </p>
             {tradesError && <p role="alert" className="pools-error">{tradesError}</p>}
             {!trades.length && !tradesError && <p style={muted}>No recent trades returned for this pool yet.</p>}
